@@ -1,0 +1,36 @@
+
+name: Sync with Google AOSP
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure Git User
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Fetch Google AOSP
+        run: |
+          git remote add aosp https://android.googlesource.com/kernel/common
+          git fetch aosp android12-5.10-lts
+
+      - name: Merge AOSP Updates
+        run: |
+          git merge aosp/android12-5.10-lts --no-edit
+
+      - name: Push Updated Source
+        run: |
+          git push origin HEAD:${GITHUB_REF_NAME}
