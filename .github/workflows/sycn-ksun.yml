@@ -1,0 +1,68 @@
+
+name: Import KernelSU-Next Pershoot
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Kernel Source
+        uses: actions/checkout@v4
+        with:
+          ref: android12-5.10
+          fetch-depth: 0
+
+      - name: Configure Git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Import KernelSU-Next
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -d drivers
+          test -f drivers/Makefile
+          test -f drivers/Kconfig
+
+          if [ -e KernelSU-Next ] || [ -e drivers/kernelsu ]; then
+            echo "KernelSU already exists"
+            exit 1
+          fi
+
+          curl -fsSL \
+            https://raw.githubusercontent.com/pershoot/KernelSU-Next/dev-susfs/kernel/setup.sh \
+            -o /tmp/ksu-setup.sh
+
+          bash /tmp/ksu-setup.sh dev-susfs
+
+          KSU_BRANCH=$(git -C KernelSU-Next branch --show-current)
+          KSU_COMMIT=$(git -C KernelSU-Next rev-parse HEAD)
+
+          echo "Branch: $KSU_BRANCH"
+          echo "Commit: $KSU_COMMIT"
+
+          test "$KSU_BRANCH" = "dev-susfs"
+          test -f KernelSU-Next/kernel/Kconfig
+          test -f KernelSU-Next/kernel/Makefile
+          test -L drivers/kernelsu
+
+          # Simpan source sebagai bagian repository,
+          # bukan sebagai nested Git repository.
+          rm -rf KernelSU-Next/.git
+
+          git add KernelSU-Next \
+            drivers/Makefile \
+            drivers/Kconfig \
+            drivers/kernelsu
+
+          git commit -m "Integrate KernelSU-Next pershoot dev-susfs"
+
+          git push origin HEAD:android12-5.10
