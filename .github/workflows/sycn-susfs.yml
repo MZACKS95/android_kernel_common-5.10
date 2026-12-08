@@ -56,7 +56,8 @@ jobs:
           git -C susfs_src rev-parse HEAD
 
       
-      - name: Diagnose SUSFS Patch
+      
+      - name: Apply Simonpunk SUSFS Patch
         run: |
           set -e
 
@@ -65,47 +66,127 @@ jobs:
           cp susfs_src/kernel_patches/fs/susfs.c fs/
           cp susfs_src/kernel_patches/include/linux/susfs.h include/linux/
 
-          echo "===== APPLY PATCH FOR DIAGNOSTIC ONLY ====="
-
+          echo "===== APPLY SIMONPUNK PATCH ====="
           patch --batch --forward -p1 < "$PATCH" || true
 
-          echo "===== REJECTED HUNKS ====="
+          echo "===== FIX fs/stat.c ====="
+          python3 - <<'PY'
+          from pathlib import Path
 
-          find . -type f -name '*.rej' -print -exec cat {} \;
+          p = Path("fs/stat.c")
+          s = p.read_text()
 
-          echo "===== ORIGINAL SOURCE CONTEXT ====="
+          old = """retry:
+          \terror = user_path_at(dfd, filename, lookup_flags, &path);
+          \tif (error)
+          \t\tgoto out;
 
-          grep -n -A25 -B15 "generic_fillattr\|vfs_statx" fs/stat.c
-          grep -n -A25 -B15 "is_ignored_symbol" scripts/kallsyms.c
+          \terror = vfs_getattr(&path, stat, request_mask, flags);
+          \tif (error)
+          \t\tgoto out_path;
+          \tstat->mnt_id = real_mount(path.mnt)->mnt_id;
+          """
 
-          echo "===== ORIGINAL PATCH: fs/stat.c ====="
-          awk '
-          /^diff --git a\/fs\/stat.c / { show=1 }
-          /^diff --git a\/fs\/statfs.c / { show=0 }
-          show { print }
-          ' "$PATCH"
+          new = """retry:
+          #ifdef CONFIG_KSU_SUSFS
+          \tfname = getname_flags(filename, lookup_flags, NULL);
 
-          echo "===== ORIGINAL PATCH: scripts/kallsyms.c ====="
-          awk '
-          /^diff --git a\/scripts\/kallsyms.c / { show=1 }
-          /^diff --git a\/scripts\/link-vmlinux.sh / { show=0 }
-          show { print }
-          ' "$PATCH"
+          \tif (likely(susfs_is_current_proc_no_su()))
+          \t\tgoto orig_flow;
 
-          echo "===== CURRENT fs/stat.c CONTEXT ====="
-          grep -n -A45 -B15 "static int vfs_statx" fs/stat.c
+          \tif (static_branch_likely(&ksu_su_compat_enabled)) {
+          \t\tif (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))
+          \t\t\tksu_handle_stat(&dfd, &fname, &flags);
+          \t}
 
-          echo "===== CURRENT scripts/kallsyms.c CONTEXT ====="
-          grep -n -A35 -B15 "best_table_len" scripts/kallsyms.c
+          orig_flow:
+          \terror = filename_lookup(dfd, fname, lookup_flags, &path, NULL);
+          \t// no putname(fname) here as filename_lookup() has it done for us already;
+          #else
+          \terror = user_path_at(dfd, filename, lookup_flags, &path);
+          #endif // #ifdef CONFIG_KSU_SUSFS
+          \tif (error)
+          \t\tgoto out;
 
-          echo "===== DIAGNOSTIC COMPLETE ====="
-          exit 1
+          \terror = vfs_getattr(&path, stat, request_mask, flags);
+          \tif (error)
+          \t\tgoto out_path;
+          #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+          \tif (stat->result_mask & (STATX_SUS_KSTAT_FUSE | STATX_SUS_KSTAT)) {
+          \t\tstat->result_mask &= ~(STATX_SUS_KSTAT_FUSE | STATX_SUS_KSTAT);
+          \t\tgoto bypass_orig_flow;
+          \t}
+          #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+          \tstat->mnt_id = real_mount(path.mnt)->mnt_id;
+          #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+          bypass_orig_flow:
+          #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+          """
 
+          if s.count(old) != 1:
+              raise SystemExit(
+                  "ERROR: fs/stat.c anchor tidak ditemukan tepat satu kali"
+              )
 
+          if "struct filename *fname = NULL;" not in s:
+              raise SystemExit("ERROR: deklarasi fname dari patch tidak ditemukan")
+
+          p.write_text(s.replace(old, new, 1))
+          print("fs/stat.c: missing vfs_statx hunk fixed")
+          PY
+
+          echo "===== FIX scripts/kallsyms.c ====="
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("scripts/kallsyms.c")
+          s = p.read_text()
+
+          declaration = "static int ksu_susfs_symbol_hide;"
+
+          if declaration not in s:
+              anchor = "static unsigned char best_table_len[256];\n"
+              if s.count(anchor) != 1:
+                  raise SystemExit("ERROR: kallsyms declaration anchor mismatch")
+              s = s.replace(
+                  anchor,
+                  anchor + "\n" + declaration + "\n",
+                  1
+              )
+
+          old = '"[--base-relative] < in.map > out.S\\n");'
+          new = '"[--base-relative] [--ksu-susfs-symbol-hide] < in.map > out.S\\n");'
+
+          if new not in s:
+              if s.count(old) != 1:
+                  raise SystemExit("ERROR: kallsyms usage anchor mismatch")
+              s = s.replace(old, new, 1)
+
+          p.write_text(s)
+          print("scripts/kallsyms.c: declaration and usage fixed")
+          PY
+
+          echo "===== CHECK REJECTED HUNKS ====="
+          rm -f fs/stat.c.rej scripts/kallsyms.c.rej
+
+          REJECTS=$(find . -type f -name '*.rej' -print)
+          if [ -n "$REJECTS" ]; then
+            echo "ERROR: unexpected rejected hunks:"
+            echo "$REJECTS"
+            exit 1
+          fi
+
+          echo "===== CHECK PATCH RESULT ====="
+          grep -q 'filename_lookup(dfd, fname, lookup_flags, &path, NULL)' fs/stat.c
+          grep -q 'bypass_orig_flow:' fs/stat.c
+          grep -q 'ksu_susfs_symbol_hide' scripts/kallsyms.c
+          grep -q '\-\-ksu-susfs-symbol-hide' scripts/kallsyms.c
           test -f fs/susfs.c
           test -f include/linux/susfs.h
 
           git diff --check
+
+          echo "===== SUSFS PATCH INTEGRATION CHECK PASSED ====="
 
       - name: Commit and Push
         run: |
