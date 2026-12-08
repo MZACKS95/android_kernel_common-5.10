@@ -78,6 +78,26 @@ jobs:
           grep -n -A25 -B15 "generic_fillattr\|vfs_statx" fs/stat.c
           grep -n -A25 -B15 "is_ignored_symbol" scripts/kallsyms.c
 
+          echo "===== ORIGINAL PATCH: fs/stat.c ====="
+          awk '
+          /^diff --git a\/fs\/stat.c / { show=1 }
+          /^diff --git a\/fs\/statfs.c / { show=0 }
+          show { print }
+          ' "$PATCH"
+
+          echo "===== ORIGINAL PATCH: scripts/kallsyms.c ====="
+          awk '
+          /^diff --git a\/scripts\/kallsyms.c / { show=1 }
+          /^diff --git a\/scripts\/link-vmlinux.sh / { show=0 }
+          show { print }
+          ' "$PATCH"
+
+          echo "===== CURRENT fs/stat.c CONTEXT ====="
+          grep -n -A45 -B15 "static int vfs_statx" fs/stat.c
+
+          echo "===== CURRENT scripts/kallsyms.c CONTEXT ====="
+          grep -n -A35 -B15 "best_table_len" scripts/kallsyms.c
+
           echo "===== DIAGNOSTIC COMPLETE ====="
           exit 1
 
