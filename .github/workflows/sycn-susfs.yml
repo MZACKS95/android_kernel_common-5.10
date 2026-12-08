@@ -1,0 +1,95 @@
+
+name: Import SUSFS Simonpunk
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import-susfs:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Kernel Source
+        uses: actions/checkout@v4
+        with:
+          ref: android12-5.10
+          fetch-depth: 0
+
+      - name: Configure Git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Check KernelSU-Next
+        run: |
+          set -e
+
+          test -L drivers/kernelsu
+          test -f KernelSU-Next/kernel/Kconfig
+
+          grep -q '^config KSU_SUSFS$' \
+            KernelSU-Next/kernel/Kconfig
+
+          if [ -e fs/susfs.c ] || [ -e include/linux/susfs.h ]; then
+            echo "SUSFS already exists. Stop."
+            exit 1
+          fi
+
+      - name: Clone Simonpunk SUSFS
+        run: |
+          set -e
+
+          git clone --depth=1 \
+            --single-branch \
+            -b gki-android12-5.10 \
+            https://gitlab.com/simonpunk/susfs4ksu.git \
+            susfs_src
+
+          test -f susfs_src/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch
+          test -f susfs_src/kernel_patches/fs/susfs.c
+          test -f susfs_src/kernel_patches/include/linux/susfs.h
+
+          echo "SUSFS commit:"
+          git -C susfs_src rev-parse HEAD
+
+      - name: Apply SUSFS Kernel Patch
+        run: |
+          set -e
+
+          PATCH="susfs_src/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch"
+
+          cp susfs_src/kernel_patches/fs/susfs.c fs/
+          cp susfs_src/kernel_patches/include/linux/susfs.h include/linux/
+
+          echo "===== DRY RUN ====="
+          patch --dry-run --batch -p1 < "$PATCH"
+
+          echo "===== APPLY PATCH ====="
+          patch --batch --forward -p1 < "$PATCH"
+
+          if find . -name '*.rej' -print -quit | grep -q .; then
+            echo "ERROR: Rejected patches found"
+            find . -name '*.rej' -print
+            exit 1
+          fi
+
+          test -f fs/susfs.c
+          test -f include/linux/susfs.h
+
+          git diff --check
+
+      - name: Commit and Push
+        run: |
+          set -e
+
+          git add -u
+          git add fs/susfs.c include/linux/susfs.h
+
+          git diff --cached --stat
+
+          git commit -m "Integrate Simonpunk SUSFS for android12-5.10"
+
+          git push origin HEAD:android12-5.10
