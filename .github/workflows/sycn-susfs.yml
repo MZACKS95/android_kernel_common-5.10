@@ -55,7 +55,8 @@ jobs:
           echo "SUSFS commit:"
           git -C susfs_src rev-parse HEAD
 
-      - name: Apply SUSFS Kernel Patch
+      
+      - name: Diagnose SUSFS Patch
         run: |
           set -e
 
@@ -64,17 +65,22 @@ jobs:
           cp susfs_src/kernel_patches/fs/susfs.c fs/
           cp susfs_src/kernel_patches/include/linux/susfs.h include/linux/
 
-          echo "===== DRY RUN ====="
-          patch --dry-run --batch -p1 < "$PATCH"
+          echo "===== APPLY PATCH FOR DIAGNOSTIC ONLY ====="
 
-          echo "===== APPLY PATCH ====="
-          patch --batch --forward -p1 < "$PATCH"
+          patch --batch --forward -p1 < "$PATCH" || true
 
-          if find . -name '*.rej' -print -quit | grep -q .; then
-            echo "ERROR: Rejected patches found"
-            find . -name '*.rej' -print
-            exit 1
-          fi
+          echo "===== REJECTED HUNKS ====="
+
+          find . -type f -name '*.rej' -print -exec cat {} \;
+
+          echo "===== ORIGINAL SOURCE CONTEXT ====="
+
+          grep -n -A25 -B15 "generic_fillattr\|vfs_statx" fs/stat.c
+          grep -n -A25 -B15 "is_ignored_symbol" scripts/kallsyms.c
+
+          echo "===== DIAGNOSTIC COMPLETE ====="
+          exit 1
+
 
           test -f fs/susfs.c
           test -f include/linux/susfs.h
