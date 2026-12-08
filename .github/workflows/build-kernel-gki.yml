@@ -1,0 +1,163 @@
+
+name: Build KernelSU-Next + SUSFS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    env:
+      CLANG_DIR: clang-aosp
+      JOBS: 2
+
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          ref: android12-5.10
+          fetch-depth: 1
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential ccache curl flex \
+            git libelf-dev libssl-dev lz4 \
+            python3 rsync unzip zip
+
+      - name: Configure 8 GB swap
+        run: |
+          set -e
+          sudo fallocate -l 8G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+          free -h
+          swapon --show
+
+      
+      - name: Restore Clang cache
+        id: clang-cache
+        uses: actions/cache@v4
+        with:
+          path: clang-aosp
+          key: aosp-clang-r416183b-android12-v1
+
+      - name: Download AOSP Clang r416183b
+        if: steps.clang-cache.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          mkdir -p clang-aosp
+          curl -fL \
+            https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android12-release/clang-r416183b.tar.gz \
+            -o clang-r416183b.tar.gz
+          tar -xzf clang-r416183b.tar.gz -C clang-aosp
+          rm clang-r416183b.tar.gz
+          test -x clang-aosp/bin/clang
+          clang-aosp/bin/clang --version
+
+      - name: Verify Clang
+        run: |
+          set -e
+          test -x clang-aosp/bin/clang
+          clang-aosp/bin/clang --version
+
+      - name: Configure kernel
+        run: |
+          set -e
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export PATH="$GITHUB_WORKSPACE/$CLANG_DIR/bin:$PATH"
+          export LLVM=1
+          export LLVM_IAS=1
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export CROSS_COMPILE=aarch64-linux-gnu-
+
+          test -f arch/arm64/configs/gki_defconfig
+          test -f KernelSU-Next/kernel/Kconfig
+          test -f fs/susfs.c
+          test -f include/linux/susfs.h
+
+          make O=out ARCH=arm64 \
+            LLVM=1 LLVM_IAS=1 \
+            CLANG_TRIPLE="$CLANG_TRIPLE" \
+            CROSS_COMPILE="$CROSS_COMPILE" \
+            gki_defconfig
+
+          echo "===== VERIFY REQUIRED CONFIG ====="
+          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_KALLSYMS_ALL)=' out/.config || true
+          grep -q '^CONFIG_KSU=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+
+          make O=out ARCH=arm64 \
+            LLVM=1 LLVM_IAS=1 \
+            CLANG_TRIPLE="$CLANG_TRIPLE" \
+            CROSS_COMPILE="$CROSS_COMPILE" \
+            olddefconfig
+
+          grep -q '^CONFIG_KSU=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+          echo "KernelSU-Next and SUSFS are enabled in the resolved config."
+
+      - name: Build Image and modules
+        run: |
+          set -e
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export PATH="$GITHUB_WORKSPACE/$CLANG_DIR/bin:$PATH"
+          export CC="ccache clang"
+          export LLVM=1
+          export LLVM_IAS=1
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export CROSS_COMPILE=aarch64-linux-gnu-
+
+          ccache -M 4G
+          ccache -z
+
+          make O=out ARCH=arm64 \
+            CC="$CC" LLVM=1 LLVM_IAS=1 \
+            CLANG_TRIPLE="$CLANG_TRIPLE" \
+            CROSS_COMPILE="$CROSS_COMPILE" \
+            -j"$JOBS" Image modules
+
+          ccache -s
+
+      - name: Verify and package build outputs
+        if: success()
+        run: |
+          set -e
+          test -s out/arch/arm64/boot/Image
+          test -s out/.config
+          grep -q '^CONFIG_KSU=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+
+          mkdir -p artifacts/modules
+          cp out/arch/arm64/boot/Image artifacts/
+          cp out/.config artifacts/config
+          [ ! -f out/System.map ] || cp out/System.map artifacts/
+          [ ! -f out/Module.symvers ] || cp out/Module.symvers artifacts/
+
+          find out -type f -name '*.ko' -exec cp {} artifacts/modules/ \;
+
+          cd artifacts
+          zip -r ../KernelSU-Next-SUSFS-android12-5.10.zip .
+
+      - name: Upload kernel artifacts
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KernelSU-Next-SUSFS-android12-5.10
+          path: KernelSU-Next-SUSFS-android12-5.10.zip
+          if-no-files-found: error
+
+      - name: Upload config diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KernelSU-SUSFS-config
+          path: out/.config
+          if-no-files-found: warn
