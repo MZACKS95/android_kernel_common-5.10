@@ -65,6 +65,13 @@ jobs:
           set -e
           test -x clang-aosp/bin/clang
           clang-aosp/bin/clang --version
+          
+      - name: Save Clang cache
+        if: steps.clang-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: clang-aosp
+          key: aosp-clang-r416183b-android12-v1
 
       - name: Configure kernel
         run: |
